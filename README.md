@@ -25,10 +25,15 @@ Supabase update(status=ready) → Realtime → Frontend ✅
       ↓
 Supabase insert(reminders) ← dates calculées depuis deadline + reminder_plan
 
-Chat RAG :
-Question → "query: " + question[:3000] → embedding (dim=384)
-        → pgvector match_saves() top-5 (cosine similarity)
-        → Groq chat_with_sources() → Réponse + [Source N]
+Chat RAG Sécurisé (Fateely-v2) :
+Question → Security Check: Input Sanitizer (détection Prompt Injection)
+         → Security Check: PII Masking (détection e-mail, téléphone, carte de crédit)
+         → Response Cache (évite les appels Groq redondants pour la même question)
+         → "query: " + question[:3000] → embedding (dim=384)
+         → pgvector match_saves() top-5 (cosine similarity)
+         → Groq chat_with_sources()
+         → Security Check: Output Validator (Harmful patterns & PII leak check)
+         → Réponse + [Source N]
 
 Rappels :
 POST /jobs/process-reminders (Railway Scheduler)
@@ -43,15 +48,16 @@ POST /jobs/process-reminders (Railway Scheduler)
 | Couche | Outil |
 |---|---|
 | Backend | FastAPI (Python 3.11+) |
+| Sécurité / Cache | Fateely-v2 Input Sanitizer (Jailbreak protection), PII Masking, Output Validator, Response Cache |
 | Background tasks | FastAPI BackgroundTasks |
 | Base de données | Supabase (PostgreSQL + pgvector + Realtime) |
-| IA (LLM) | Groq API — `llama-3.1-8b-instant` (gratuit) |
+| IA (LLM) | Groq API — `llama-3.1-8b-instant` / `llama-3.3-70b-versatile` |
 | IA (embeddings) | Hugging Face — `intfloat/multilingual-e5-small` (dim=384, gratuit) |
 | Extraction web | Jina Reader (`r.jina.ai`) + BeautifulSoup |
 | Extraction PDF | PyMuPDF (`fitz`) |
 | Emails | Resend API |
 | Tests | pytest + pytest-asyncio + httpx |
-| Frontend | React 18 + Vite + TypeScript + TailwindCSS v4 |
+| Frontend | Next.js 16 (Turbopack) + React 19 + TypeScript + TailwindCSS v4 |
 | Realtime | Supabase Realtime (postgres_changes) |
 | Hosting backend | Railway |
 | Hosting frontend | Vercel |
@@ -109,7 +115,7 @@ reminders (
 | GET | `/saves` | Lister toutes les sauvegardes |
 | GET | `/saves/{id}` | Détail complet d'une sauvegarde |
 | POST | `/saves/{id}/access` | Enregistrer un accès |
-| POST | `/chat` | Question RAG avec sources citées |
+| POST | `/chat` | Question RAG sécurisée avec sources citées |
 | POST | `/jobs/process-reminders` | Déclencher les rappels emails |
 
 ---
@@ -134,23 +140,23 @@ pip install -r requirements.txt
 pip install -r requirements-dev.txt
 cp .env.example .env
 # Remplir les variables dans .env
-uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --reload --port 8000
 ```
 
 ### Tests
 
 ```bash
 cd backend
-pytest tests/ -v
+pytest -v
 ```
 
 ### Frontend
 
 ```bash
 cd frontend
-npm install
+npm install --legacy-peer-deps
 cp .env.example .env.local
-# Remplir VITE_API_URL, VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
+# Remplir les variables NEXT_PUBLIC_
 npm run dev
 ```
 
@@ -166,15 +172,16 @@ SUPABASE_URL=https://xxx.supabase.co
 SUPABASE_KEY=eyJ...
 RESEND_API_KEY=re_...
 USER_EMAIL=ton@email.com
-FRONTEND_URL=http://localhost:5173
+FRONTEND_URL=http://localhost:3000
 DEMO_USER_ID=a0000000-0000-0000-0000-000000000001
+CACHE_TTL_SECONDS=300
 ```
 
 ### Frontend (`frontend/.env.local`)
 ```env
-VITE_API_URL=http://localhost:8000
-VITE_SUPABASE_URL=https://xxx.supabase.co
-VITE_SUPABASE_ANON_KEY=eyJ...
+NEXT_PUBLIC_API_URL=http://localhost:8000
+NEXT_PUBLIC_SUPABASE_URL=https://xxx.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJ...
 ```
 
 ---
@@ -205,22 +212,12 @@ fateely/
 │   │   ├── ai.py              # Groq (LLM) + HuggingFace (embeddings)
 │   │   ├── extractor.py       # Jina Reader, PyMuPDF, texte brut
 │   │   ├── reminders.py       # Resend API + moteur de rappel
+│   │   ├── security.py        # Fateely-v2 Input Sanitizer + PII Masker
+│   │   ├── cache.py           # Fateely-v2 cache de réponses
 │   │   └── routes/
 │   │       ├── save.py        # POST /save/* + GET /saves + pipelines
-│   │       ├── chat.py        # POST /chat (RAG complet)
+│   │       ├── chat.py        # POST /chat (RAG sécurisé)
 │   │       └── health.py      # GET /health
-│   └── tests/                 # pytest — zéro appel externe (mocks)
+│   └── tests/                 # pytest
 └── frontend/
-    └── src/
-        ├── types.ts            # Types TS partagés
-        ├── services/api.ts     # Tous les appels backend centralisés
-        ├── services/realtime.ts # Supabase Realtime subscription
-        ├── components/
-        │   ├── SaveForm.tsx    # URL / PDF / texte avec validation
-        │   ├── SavesList.tsx   # Liste avec Realtime live updates
-        │   ├── SaveCard.tsx    # Carte ⏳/✅/❌ avec expansion
-        │   └── ChatInterface.tsx # Chat avec sources citées
-        └── pages/
-            ├── SavesPage.tsx
-            └── ChatPage.tsx
 ```
